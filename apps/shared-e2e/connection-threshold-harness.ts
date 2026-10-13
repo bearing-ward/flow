@@ -36,11 +36,15 @@ import '../../packages/vue/dist/style.css'
 import '../../packages/foldkit/dist/style.css'
 
 export interface Options {
+  selectNodesOnDrag?: boolean | undefined
+  sourceSelected?: boolean | undefined
+  sourceSelectable?: boolean | undefined
+
   validatorDisables?: 'source' | 'target'
   connectDisables?: 'source' | 'target'
-  nodesConnectable?: boolean
-  sourceConnectable?: boolean
-  targetConnectable?: boolean
+  nodesConnectable?: boolean | undefined
+  sourceConnectable?: boolean | undefined
+  targetConnectable?: boolean | undefined
   allowedTargets?: readonly string[]
 
   geometry?: boolean
@@ -249,6 +253,12 @@ export const mount = async (
     ...fixture,
     nodes: fixture.nodes.map((node) => ({
       ...node,
+      selected:
+        node.id === 'source'
+          ? (options.sourceSelected ?? node.selected)
+          : node.selected,
+      selectable:
+        node.id === 'source' ? options.sourceSelectable : node.selectable,
       connectable:
         node.id === 'source'
           ? options.sourceConnectable
@@ -351,6 +361,7 @@ export const mount = async (
   if (host === 'vanilla') {
     const controller = mountFlow(root, fixture, {
       documentMode: options.controlled ? 'controlled' : 'uncontrolled',
+      selectNodesOnDrag: options.selectNodesOnDrag,
       nodesConnectable: options.nodesConnectable,
       nodeDragThreshold: options.nodeThreshold,
       connectionDragThreshold: options.threshold,
@@ -405,7 +416,8 @@ export const mount = async (
           documentMode: options.controlled ? 'controlled' : 'uncontrolled',
           viewport,
           viewportMode: 'uncontrolled',
-          nodesConnectable: options.nodesConnectable,
+          ...(options.selectNodesOnDrag === undefined ? {} : { selectNodesOnDrag: options.selectNodesOnDrag }),
+          ...(options.nodesConnectable === undefined ? {} : { nodesConnectable: options.nodesConnectable }),
           connectOnClick: options.click ?? false,
           connectionMode: options.loose ? 'loose' : 'strict',
           onChange: observeChange,
@@ -494,7 +506,8 @@ export const mount = async (
       'full',
       {
         ...defaultInteractionOptions,
-        nodesConnectable: options.nodesConnectable,
+        selectNodesOnDrag: options.selectNodesOnDrag ?? false,
+        nodesConnectable: options.nodesConnectable ?? true,
         panOnDrag: options.pan ?? false,
         nodeDragThreshold: options.nodeThreshold,
         connectionDragThreshold: options.threshold,

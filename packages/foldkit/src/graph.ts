@@ -1,5 +1,6 @@
 import {
   effectiveConnectability,
+  selectionForDragActivation,
   FlowSpan,
   FlowAttribute,
   FlowChangeSchema,
@@ -273,6 +274,7 @@ export const ModelSchema = Schema.Struct({
   connectionRadius: ConnectionRadiusSchema,
   autoPanOnConnect: Schema.Boolean,
   nodesConnectable: Schema.Boolean,
+  selectNodesOnDrag: Schema.Boolean,
   panOnDrag: Schema.Boolean,
   selectionOnDrag: Schema.Boolean,
   panOnScroll: Schema.Boolean,
@@ -521,6 +523,7 @@ export interface GraphInteractionOptions {
   readonly connectionMode: ConnectionMode
   readonly connectionRadius: ConnectionRadius
   readonly autoPanOnConnect: boolean
+  readonly selectNodesOnDrag?: boolean
   readonly nodesConnectable?: boolean
   readonly panOnDrag?: boolean
   readonly selectionOnDrag?: boolean
@@ -541,6 +544,7 @@ export const defaultInteractionOptions: GraphInteractionOptions = {
   connectionRadius: 20,
   autoPanOnConnect: true,
   nodesConnectable: true,
+  selectNodesOnDrag: false,
   panOnDrag: false,
   selectionOnDrag: true,
   panOnScroll: false,
@@ -878,6 +882,32 @@ const browserNodeEligible = (
       getFlowMeasuredNodes(model.document, model.measurements)
     ).nodes.values(),
   ].some((node) => node.id === nodeId && !node.hidden)
+
+const selectNodeForDrag = (model: Model, next: Model, nodeId: NodeId) => {
+  const change = selectionForDragActivation({
+    document: model.document,
+    nodeId,
+    selectNodesOnDrag: model.selectNodesOnDrag,
+  })
+
+  if (change === undefined) {
+    return { model: next }
+  }
+
+  const document = applySelectionSetChange(model.document, change)
+
+  return document === undefined
+    ? { model: next }
+    : report(
+        model,
+        {
+          ...next,
+          document:
+            model.documentMode === 'uncontrolled' ? document : model.document,
+        },
+        change
+      )
+}
 
 const finishConnection = (
   model: Model,
@@ -1706,26 +1736,35 @@ const updateState = (
         }
 
         if (handleId === null) {
-          return node.draggable === false
-            ? noChange(model)
-            : {
-                model: {
-                  ...model,
-                  pointerClickReceipt: null,
-                  pointerSession: {
-                    ...(model.nodeDragThreshold === 0
-                      ? { kind: 'node-drag' as const }
-                      : {
-                          kind: 'node-pending' as const,
-                          threshold: model.nodeDragThreshold,
-                        }),
+          if (node.draggable === false) {
+            return noChange(model)
+          }
+
+          const next: Model = {
+            ...model,
+            pointerClickReceipt: null,
+            pointerSession:
+              model.nodeDragThreshold === 0
+                ? {
+                    kind: 'node-drag',
+                    pointerId,
+                    startX: clientX,
+                    startY: clientY,
+                    nodeId: node.id,
+                  }
+                : {
+                    kind: 'node-pending',
+                    threshold: model.nodeDragThreshold,
                     pointerId,
                     startX: clientX,
                     startY: clientY,
                     nodeId: node.id,
                   },
-                },
-              }
+          }
+
+          return model.nodeDragThreshold === 0
+            ? selectNodeForDrag(model, next, node.id)
+            : { model: next }
         }
 
         const handle = node.handles?.find(({ id }) => id === handleId)
@@ -1872,18 +1911,20 @@ const updateState = (
         return noChange(model)
       }
 
-      return {
-        model: {
+      return selectNodeForDrag(
+        model,
+        {
           ...model,
           pointerSession: {
-            kind: 'node-drag' as const,
+            kind: 'node-drag',
             pointerId: pending.pointerId,
             nodeId: pending.nodeId,
             startX: pending.startX,
             startY: pending.startY,
           },
         },
-      }
+        pending.nodeId
+      )
     },
     ConnectionAutoPanFrame: () => {
       const session = model.pointerSession
@@ -5406,6 +5447,9 @@ export const initialModel = (
     interactionOptions.nodeDragThreshold
   ),
   pointerClickReceipt: null,
+  selectNodesOnDrag: Schema.decodeUnknownSync(Schema.Boolean)(
+    interactionOptions.selectNodesOnDrag ?? false
+  ),
   nodesConnectable: Schema.decodeUnknownSync(Schema.Boolean)(
     interactionOptions.nodesConnectable ?? true
   ),

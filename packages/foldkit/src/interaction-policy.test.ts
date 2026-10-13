@@ -110,3 +110,103 @@ describe('nodesConnectable', () => {
     expect(result.outMessage).toBeDefined()
   })
 })
+
+const nodeDown = () =>
+  Message.PointerDown({
+    pointerId: 1,
+    clientX: 10,
+    clientY: 20,
+    nodeId: 'source',
+    handleId: null,
+    edgeId: null,
+    endpoint: null,
+    direction: null,
+  })
+
+describe('selectNodesOnDrag', () => {
+  it.each([0, 8])(
+    'selects only at activation with threshold %s',
+    (threshold) => {
+      const model = initialModel(
+        document,
+        { x: 0, y: 0, zoom: 1 },
+        [],
+        'uncontrolled',
+        'uncontrolled',
+        'full',
+        {
+          ...defaultInteractionOptions,
+          selectNodesOnDrag: true,
+          nodeDragThreshold: threshold,
+        }
+      )
+
+      const down = update(model, nodeDown())
+
+      expect(down.model.document.nodes[0]?.selected === true).toBe(
+        threshold === 0
+      )
+
+      if (threshold === 0) {
+        return
+      }
+
+      expect(down.outMessage).toBeUndefined()
+
+      const equal = update(
+        down.model,
+        Message.NodeDragMoved({
+          pointerId: 1,
+          clientX: 18,
+          clientY: 20,
+          flowX: 18,
+          flowY: 20,
+        })
+      )
+
+      expect(equal.outMessage).toBeUndefined()
+
+      const active = update(
+        equal.model,
+        Message.NodeDragMoved({
+          pointerId: 1,
+          clientX: 19,
+          clientY: 20,
+          flowX: 19,
+          flowY: 20,
+        })
+      )
+
+      expect(active.model.document.nodes[0]?.selected).toBeTruthy()
+    }
+  )
+
+  it.each([true, false])(
+    'controlled proposal retains document, selectable=%s',
+    (selectable) => {
+      const current = {
+        ...document,
+        nodes: document.nodes.map((node) => ({ ...node, selectable })),
+      }
+
+      const model = initialModel(
+        current,
+        { x: 0, y: 0, zoom: 1 },
+        [],
+        'controlled',
+        'uncontrolled',
+        'full',
+        {
+          ...defaultInteractionOptions,
+          selectNodesOnDrag: true,
+          nodeDragThreshold: 0,
+        }
+      )
+
+      const result = update(model, nodeDown())
+      expect(result.model.document).toBe(current)
+      expect(result.model.pointerSession?.kind).toBe('node-drag')
+      expect(result.outMessage !== undefined).toBe(selectable)
+    }
+  )
+})

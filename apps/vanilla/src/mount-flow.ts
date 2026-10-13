@@ -1,5 +1,6 @@
 import {
   effectiveConnectability,
+  selectionForDragActivation,
   FlowNodeSchema,
   FlowEdgeSchema,
   MeasuredNodeSchema,
@@ -895,7 +896,6 @@ const isSelectionActivationEnabled = (
   event: PointerEvent
 ): boolean =>
   options.selectionOnDrag !== false &&
-  options.selectNodesOnDrag !== false &&
   isActivationModifierPressed(
     event,
     options.selectionActivationModifier ?? 'shift'
@@ -6866,13 +6866,28 @@ export const createFlowHost = (
               )
             }
 
-            return (
+            const continuing = (): boolean =>
               !destroyed &&
               interactionSlots.activeDrag === drag &&
               findNode(dragAnchorId(drag))?.draggable !== false &&
               graphFor().nodes.get(dragAnchorId(drag))?.hidden === false &&
               element.isConnected
-            )
+
+            if (!continuing()) {
+              return false
+            }
+
+            const selection = selectionForDragActivation({
+              document,
+              nodeId: node.id,
+              selectNodesOnDrag: options.selectNodesOnDrag ?? true,
+            })
+
+            if (selection !== undefined) {
+              operations.publishChange(selection)
+            }
+
+            return continuing()
           }
 
           const resizeCandidate = (

@@ -41,6 +41,117 @@ const center = async (page: Page, selector: string) => {
 }
 
 export const interactionPolicyTests = (host: 'vanilla' | 'vue' | 'foldkit') => {
+  for (const threshold of [0, 8]) {
+    test(`selectNodesOnDrag ${host} activation ${threshold} preserves edges and pending silence`, async ({
+      page,
+    }) => {
+      await mount(page, host, {
+        nodeThreshold: threshold,
+        selectNodesOnDrag: true,
+        edge: true,
+      })
+
+      const point = await center(
+        page,
+        '[data-testid="flow-node"][data-node-id="source"]'
+      )
+
+      await page.mouse.move(point.x, point.y)
+      await page.mouse.down()
+
+      if (threshold > 0) {
+        await page.mouse.move(point.x + threshold, point.y)
+        const pending = await read(page)
+        expect(pending.changes).toEqual([])
+        expect(pending.events).not.toContain('nodeStart')
+        await page.mouse.move(point.x + threshold + 1, point.y)
+      }
+
+      await expect
+        .poll(async () => {
+          const result = await read(page)
+
+          return result.changes.filter(
+            (change: { kind: string }) => change.kind === 'selection-set'
+          )
+        })
+        .toHaveLength(1)
+      const active = await read(page)
+      expect(
+        active.changes.find(
+          (change: { kind: string }) => change.kind === 'selection-set'
+        )
+      ).toMatchObject({ nodeIds: ['source'], edgeIds: ['edge'] })
+      expect(active.captureAtStart).toEqual([true])
+      await page.mouse.up()
+    })
+  }
+
+  for (const selected of [true, false]) {
+    test(`selectNodesOnDrag ${host} controlled proposal selected=${selected}`, async ({
+      page,
+    }) => {
+      await mount(page, host, {
+        nodeThreshold: 0,
+        selectNodesOnDrag: true,
+        edge: true,
+        sourceSelected: selected,
+        controlled: true,
+      })
+
+      const point = await center(
+        page,
+        '[data-testid="flow-node"][data-node-id="source"]'
+      )
+
+      await page.mouse.move(point.x, point.y)
+      await page.mouse.down()
+      await expect
+        .poll(async () => {
+          const result = await read(page)
+
+          return result.changes.filter(
+            (change: { kind: string }) => change.kind === 'selection-set'
+          )
+        })
+        .toHaveLength(1)
+      const result = await read(page)
+      expect(
+        result.state.document.nodes.find(
+          (node: { id: string }) => node.id === 'source'
+        )?.selected
+      ).toBe(selected)
+      await page.mouse.up()
+    })
+  }
+
+  test(`selectNodesOnDrag ${host} nonselectable drag remains admitted`, async ({
+    page,
+  }) => {
+    await mount(page, host, {
+      nodeThreshold: 0,
+      selectNodesOnDrag: true,
+      sourceSelectable: false,
+    })
+
+    const point = await center(
+      page,
+      '[data-testid="flow-node"][data-node-id="source"]'
+    )
+
+    await page.mouse.move(point.x, point.y)
+    await page.mouse.down()
+    await page.mouse.move(point.x + 20, point.y)
+    await page.mouse.up()
+    const result = await read(page)
+    expect(result.events).toContain('nodeStart')
+    expect(
+      result.changes.filter(
+        (change: { kind: string }) => change.kind === 'selection-set'
+      )
+    ).toEqual([])
+  })
+
   test(`nodesConnectable ${host} completion reads replaced source`, async ({
     page,
   }) => {
