@@ -1666,7 +1666,7 @@ export const createFlowHost = (
   options: FlowHostOptions
 ) => {
   const panOnDrag = S.decodeUnknownSync(PanOnDragSchema)(
-    options.panOnDrag ?? true
+    options.panOnDrag === undefined ? true : options.panOnDrag
   )
 
   const nodeDragThreshold = decodeNodeDragThreshold(options.nodeDragThreshold)

@@ -108,7 +108,7 @@ import type {
   ViewportPadding,
   ViewportLimits,
 } from '@flow/core'
-import { Effect, Exit, Predicate, Schema as S } from 'effect'
+import { Effect, Exit, Predicate, Result, Schema as S } from 'effect'
 import {
   computed,
   defineComponent,
@@ -655,7 +655,6 @@ export const FlowCanvas = defineComponent({
       type: String as PropType<'free' | 'horizontal' | 'vertical'>,
       default: 'free',
     },
-    /** Select a node when a drag begins on it. */
     nodesConnectable: { type: Boolean, default: true },
     selectNodesOnDrag: { type: Boolean, default: false },
     /** Allow a click on a source handle to begin a two-click connection. */
@@ -1465,13 +1464,17 @@ export const FlowCanvas = defineComponent({
 
     const session = shallowRef<Session>()
 
-    S.decodeUnknownSync(PanOnDragSchema)(props.panOnDrag)
+    const panOnDrag = computed(() =>
+      S.decodeUnknownResult(PanOnDragSchema)(props.panOnDrag)
+    )
+
+    Result.getOrThrow(panOnDrag.value)
     watch(
-      () => props.panOnDrag,
-      (value) => {
-        S.decodeUnknownSync(PanOnDragSchema)(value)
+      panOnDrag,
+      (result) => {
+        Result.getOrThrow(result)
       },
-      { flush: 'sync', deep: true }
+      { flush: 'sync' }
     )
 
     let nodeDragThreshold: number | undefined = decodeNodeDragThreshold(
@@ -4976,6 +4979,23 @@ export const FlowCanvas = defineComponent({
       }
     }
 
+    const browserHandleEligible = (
+      nodeId: string,
+      handleId: string
+    ): boolean => {
+      const node = activeDocument.value.nodes.find((item) => item.id === nodeId)
+
+      return (
+        effectiveConnectability({
+          node,
+          nodesConnectable: props.nodesConnectable,
+        }) &&
+        node?.handles?.some((handle) => handle.id === handleId) === true &&
+        node !== undefined &&
+        graph.value.nodes.get(node.id)?.hidden === false
+      )
+    }
+
     const onPointerDown = (event: PointerEvent, node: FlowNode): void => {
       if (stateDisposed || event.button !== 0 || session.value !== undefined) {
         return
@@ -4993,15 +5013,7 @@ export const FlowCanvas = defineComponent({
         target.closest('[data-flow-nodrag], [data-flow-no-drag]') !== null ||
         hasClassAncestor(target, props.noDragClassName)
 
-      if (isExplicitNoDrag && handle === null) {
-        return
-      }
-
       const handleId = handle?.dataset.handleId
-
-      if (handleId === undefined && node.draggable === false) {
-        return
-      }
 
       const { currentTarget } = event
 
@@ -5010,7 +5022,11 @@ export const FlowCanvas = defineComponent({
       }
 
       if (handleId === undefined) {
-        if (!isNodePointerTargetAllowed(currentTarget, target)) {
+        if (
+          isExplicitNoDrag ||
+          node.draggable === false ||
+          !isNodePointerTargetAllowed(currentTarget, target)
+        ) {
           return
         }
 
@@ -5019,9 +5035,16 @@ export const FlowCanvas = defineComponent({
         return
       }
 
-      const sourceHandle = node.handles?.find(({ id }) => id === handleId)
+      const currentNode = activeDocument.value.nodes.find(
+        ({ id }) => id === node.id
+      )
+
+      const sourceHandle = currentNode?.handles?.find(
+        ({ id }) => id === handleId
+      )
 
       if (
+        !browserHandleEligible(node.id, handleId) ||
         sourceHandle === undefined ||
         connectionDragThreshold === undefined ||
         (connectionMode.value === 'strict' &&
@@ -5046,23 +5069,6 @@ export const FlowCanvas = defineComponent({
           },
         },
         event
-      )
-    }
-
-    const browserHandleEligible = (
-      nodeId: string,
-      handleId: string
-    ): boolean => {
-      const node = activeDocument.value.nodes.find((item) => item.id === nodeId)
-
-      return (
-        effectiveConnectability({
-          node,
-          nodesConnectable: props.nodesConnectable,
-        }) &&
-        node?.handles?.some((handle) => handle.id === handleId) === true &&
-        node !== undefined &&
-        graph.value.nodes.get(node.id)?.hidden === false
       )
     }
 
@@ -6727,6 +6733,7 @@ export const FlowCanvas = defineComponent({
         return
       }
 
+      const panPolicy = panOnDrag.value
       const excludedFromPan = hasClassAncestor(target, props.noPanClassName)
       const excludedFromDrag = hasClassAncestor(target, props.noDragClassName)
 
@@ -6740,8 +6747,9 @@ export const FlowCanvas = defineComponent({
         excludedFromDrag ||
         (!isSelection &&
           (excludedFromPan ||
+            Result.isFailure(panPolicy) ||
             !admitsPanButton({
-              panOnDrag: props.panOnDrag ?? false,
+              panOnDrag: panPolicy.success,
               button: event.button,
             }) ||
             !panKeyActive))
@@ -8637,6 +8645,7 @@ export const FlowCanvas = defineComponent({
           },
           onContextmenu: (event: MouseEvent) => {
             const { target } = event
+            const panPolicy = panOnDrag.value
 
             if (
               target instanceof Element &&
@@ -8644,8 +8653,9 @@ export const FlowCanvas = defineComponent({
             ) {
               if (
                 event.button === 2 &&
+                Result.isSuccess(panPolicy) &&
                 admitsPanButton({
-                  panOnDrag: props.panOnDrag ?? false,
+                  panOnDrag: panPolicy.success,
                   button: 2,
                 }) &&
                 activationKeyIsPressed(props.panActivationKeyCode) &&

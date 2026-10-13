@@ -5503,7 +5503,9 @@ export const initialModel = (
     interactionOptions.nodesConnectable ?? true
   ),
   panOnDrag: Schema.decodeUnknownSync(PanOnDragSchema)(
-    interactionOptions.panOnDrag ?? false
+    interactionOptions.panOnDrag === undefined
+      ? false
+      : interactionOptions.panOnDrag
   ),
   selectionOnDrag: interactionOptions.selectionOnDrag ?? true,
   panOnScroll: interactionOptions.panOnScroll ?? false,
