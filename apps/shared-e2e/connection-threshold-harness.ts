@@ -1,6 +1,6 @@
 import { Effect, Schema, Match } from 'effect'
 import { Runtime } from 'foldkit'
-import { createApp, h, shallowRef, nextTick } from 'vue'
+import { createApp, h, shallowRef, ref, nextTick } from 'vue'
 
 import {
   decodeFlowDocument,
@@ -121,11 +121,12 @@ type ThresholdInput = number | string | null | undefined
 
 type PanInput = boolean | readonly (number | string)[] | null | undefined
 
-let replacePan: (value: PanInput) => void = () => {
+let replacePan: (value: PanInput, inPlace: boolean) => void = () => {
   throw new Error('Vue is not mounted')
 }
 
-export const panPolicy = (value: PanInput) => replacePan(value)
+export const panPolicy = (value: PanInput, inPlace = false) =>
+  replacePan(value, inPlace)
 
 let setNodeThreshold: (value: ThresholdInput) => void = () => {
   throw new Error('Vue is not mounted')
@@ -520,7 +521,7 @@ export const mount = async (
     preview = () => controller.getConnectionPreview()
     await controller.updateNodeInternals(fixture.nodes.map(({ id }) => id))
   } else if (host === 'vue') {
-    const pan = shallowRef(options.pan)
+    const pan = ref<PanInput>(options.pan)
     const viewportState = shallowRef(viewport)
     const documentState = shallowRef(fixture)
     const threshold = shallowRef(options.threshold)
@@ -640,8 +641,12 @@ export const mount = async (
       viewportState.value = value
     }
 
-    replacePan = (value) => {
-      Reflect.set(pan, 'value', value)
+    replacePan = (value, inPlace) => {
+      if (inPlace && Array.isArray(pan.value) && Array.isArray(value)) {
+        pan.value.splice(0, pan.value.length, ...value)
+      } else {
+        Reflect.set(pan, 'value', value)
+      }
     }
 
     setNodeThreshold = (value) => {
@@ -676,7 +681,7 @@ export const mount = async (
         selectNodesOnDrag: options.selectNodesOnDrag ?? false,
         nodesConnectable: options.nodesConnectable ?? true,
         selectionOnDrag: options.selectionOnDrag ?? true,
-        panOnDrag: options.pan ?? false,
+        panOnDrag: options.pan === undefined ? false : options.pan,
         nodeDragThreshold: options.nodeThreshold,
         connectionDragThreshold: options.threshold,
         connectOnClick: options.click ?? false,

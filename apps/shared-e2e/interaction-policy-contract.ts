@@ -42,6 +42,137 @@ const center = async (page: Page, selector: string) => {
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
 }
 
+const vueAdmissionPolicyTests = () => {
+  for (const enabled of [false, true]) {
+    test(`nodesConnectable vue native pending admission override=${String(enabled)}`, async ({
+      page,
+    }) => {
+      await mount(page, 'vue', {
+        nodesConnectable: !enabled,
+        sourceConnectable: enabled,
+        targetConnectable: true,
+        threshold: 10,
+        click: false,
+      })
+      const source = await center(page, handle('source'))
+      const target = await center(page, handle('target'))
+      await page.mouse.move(source.x, source.y)
+      await page.mouse.down()
+      const pending = await read(page)
+      expect(pending.captured).toBe(enabled)
+      expect(pending.events).toEqual([])
+      expect(pending.preview).toBeNull()
+      await page.mouse.move(source.x + 1, source.y)
+      await page.mouse.up()
+      const released = await read(page)
+      expect(released.captured).toBe(false)
+      expect(released.captureEvents).toEqual(enabled ? ['got', 'lost'] : [])
+      expect(released.events).toEqual([])
+      expect(released.nodeClicks).toContain('source')
+      await page.mouse.move(source.x, source.y)
+      await page.mouse.down()
+      await page.mouse.move(target.x, target.y, { steps: 3 })
+      await page.mouse.up()
+      await expect
+        .poll(async () => {
+          const result = await read(page)
+
+          return result.state.document.edges.length
+        })
+        .toBe(enabled ? 1 : 0)
+      const completed = await read(page)
+      expect(completed.captured).toBe(false)
+
+      if (enabled) {
+        expect(completed.events).toContain('connectStart')
+        expect(completed.events).toContain('connectEnd')
+      } else {
+        expect(completed.captureEvents).toEqual([])
+        expect(completed.events).toEqual([])
+      }
+    })
+  }
+
+  for (const inPlace of [false, true]) {
+    test(`panOnDrag vue mixed invalid current policy blocks native input inPlace=${String(inPlace)}`, async ({
+      page,
+    }) => {
+      await mount(page, 'vue', { pan: [1] })
+      await page.evaluate(
+        async ({ path, mutate }) => {
+          const harness = await import(path)
+          harness.panPolicy([1.5, 2], mutate)
+        },
+        { path: entry, mutate: inPlace }
+      )
+      await expect
+        .poll(async () => {
+          const result = await read(page)
+
+          return result.errors.length
+        })
+        .toBeGreaterThan(0)
+      await page.locator('vite-error-overlay').evaluateAll((overlays) => {
+        for (const overlay of overlays) {
+          overlay.remove()
+        }
+      })
+      const before = await read(page)
+      await page.mouse.move(800, 500)
+      await page.mouse.down({ button: 'right' })
+      const pressed = await read(page)
+
+      const captured = await page
+        .getByTestId('flow-canvas')
+        .evaluate(
+          (canvas, pointerId) => canvas.hasPointerCapture(pointerId),
+          pressed.pointerId
+        )
+
+      expect(captured).toBe(false)
+      await page.mouse.move(830, 520)
+      await page.mouse.up({ button: 'right' })
+      const invalid = await read(page)
+      expect(invalid.viewportEvents).toEqual([])
+      expect(invalid.viewportProposals).toEqual([])
+      expect(invalid.captureEvents).toEqual([])
+      expect(invalid.state.viewport).toEqual(before.state.viewport)
+      expect(invalid.renderedTransform).toBe(before.renderedTransform)
+      expect(invalid.events).toContain('paneContext')
+      await page.evaluate(
+        async ({ path, mutate }) => {
+          const harness = await import(path)
+          harness.clearEvents()
+          harness.panPolicy([2], mutate)
+        },
+        { path: entry, mutate: inPlace }
+      )
+      await page.mouse.move(800, 500)
+      await page.mouse.down({ button: 'right' })
+      await page.mouse.move(830, 520)
+      await page.mouse.up({ button: 'right' })
+      await expect
+        .poll(async () => {
+          const result = await read(page)
+
+          return result.state.viewport
+        })
+        .toEqual({
+          ...before.state.viewport,
+          x: before.state.viewport.x + 30,
+          y: before.state.viewport.y + 20,
+        })
+      const recovered = await read(page)
+      expect(recovered.viewportEvents[0]).toBe('start')
+      expect(recovered.viewportEvents).toContain('change')
+      expect(recovered.viewportEvents.at(-1)).toBe('end')
+      expect(recovered.captureEvents).toContain('got')
+      expect(recovered.events).not.toContain('paneContext')
+      expect(recovered.renderedTransform).not.toBe(before.renderedTransform)
+    })
+  }
+}
+
 export const interactionPolicyTests = (host: 'vanilla' | 'vue' | 'foldkit') => {
   test(`public interaction policy example ${host}`, async ({ page }) => {
     await page.goto('/interaction-policy.html')
@@ -52,6 +183,21 @@ export const interactionPolicyTests = (host: 'vanilla' | 'vue' | 'foldkit') => {
       .first()
 
     await expect(node).toBeVisible()
+
+    if (host === 'foldkit') {
+      const canvas = await page.getByTestId('flow-canvas').boundingBox()
+      const header = await page.locator('header').boundingBox()
+      const content = await node.boundingBox()
+
+      if (canvas === null || header === null || content === null) {
+        throw new Error('Missing public example geometry')
+      }
+
+      expect(canvas.height).toBeGreaterThan(0)
+      expect(canvas.y).toBeGreaterThanOrEqual(header.y + header.height)
+      expect(content.y).toBeGreaterThanOrEqual(header.y + header.height)
+    }
+
     await page.locator(handle('source')).click()
     await page.locator(handle('target')).click()
 
@@ -102,7 +248,7 @@ export const interactionPolicyTests = (host: 'vanilla' | 'vue' | 'foldkit') => {
     await expect(viewport).not.toHaveAttribute('style', before ?? '')
   })
 
-  for (const value of [[-1], [5], [1.5], ['2']]) {
+  for (const value of [null, [-1], [5], [1.5], ['2']]) {
     test(`panOnDrag ${host} rejects initial ${JSON.stringify(value)}`, async ({
       page,
     }) => {
@@ -122,6 +268,7 @@ export const interactionPolicyTests = (host: 'vanilla' | 'vue' | 'foldkit') => {
   }
 
   if (host === 'vue') {
+    vueAdmissionPolicyTests()
     test('panOnDrag vue synchronous replacement decodes current arrays', async ({
       page,
     }) => {
@@ -720,6 +867,20 @@ export const interactionPolicyTests = (host: 'vanilla' | 'vue' | 'foldkit') => {
   }
 
   if (host === 'vanilla') {
+    test('panOnDrag vanilla separate Effect constructors reject explicit null', async ({
+      page,
+    }) => {
+      await page.goto('/connection-threshold.html')
+
+      const result = await page.evaluate(async (path) => {
+        const harness = await import(path)
+
+        return harness.invalidPanHost(null)
+      }, entry)
+
+      expect(result).toEqual([true, true])
+    })
+
     test('panOnDrag vanilla separate Effect constructors decode arrays', async ({
       page,
     }) => {
