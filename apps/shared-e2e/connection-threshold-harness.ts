@@ -36,6 +36,13 @@ import '../../packages/vue/dist/style.css'
 import '../../packages/foldkit/dist/style.css'
 
 export interface Options {
+  validatorDisables?: 'source' | 'target'
+  connectDisables?: 'source' | 'target'
+  nodesConnectable?: boolean
+  sourceConnectable?: boolean
+  targetConnectable?: boolean
+  allowedTargets?: readonly string[]
+
   geometry?: boolean
   group?: boolean
   acknowledgeNode?: boolean
@@ -144,6 +151,14 @@ let replace: (document: FlowDocument) => void = (next) => {
   fixture = next
 }
 
+export const policyDisable = (id: string) =>
+  replace({
+    ...fixture,
+    nodes: fixture.nodes.map((node) =>
+      node.id === id ? { ...node, connectable: false } : node
+    ),
+  })
+
 export const frames = (count = 6): Promise<boolean> =>
   Effect.runPromise(
     Effect.callback<boolean>((resume) => {
@@ -228,6 +243,16 @@ export const mount = async (
     edges: fixture.edges.map((edge) => ({
       ...edge,
       zIndex: options.edgeZIndex ?? 0,
+    })),
+  }
+  fixture = {
+    ...fixture,
+    nodes: fixture.nodes.map((node) => ({
+      ...node,
+      connectable:
+        node.id === 'source'
+          ? options.sourceConnectable
+          : options.targetConnectable,
     })),
   }
   viewportEvents = []
@@ -326,6 +351,7 @@ export const mount = async (
   if (host === 'vanilla') {
     const controller = mountFlow(root, fixture, {
       documentMode: options.controlled ? 'controlled' : 'uncontrolled',
+      nodesConnectable: options.nodesConnectable,
       nodeDragThreshold: options.nodeThreshold,
       connectionDragThreshold: options.threshold,
       connectOnClick: options.click ?? false,
@@ -337,6 +363,10 @@ export const mount = async (
       },
       isValidConnection: () => {
         validations += 1
+
+        if (options.validatorDisables !== undefined) {
+          policyDisable(options.validatorDisables)
+        }
 
         return true
       },
@@ -375,11 +405,16 @@ export const mount = async (
           documentMode: options.controlled ? 'controlled' : 'uncontrolled',
           viewport,
           viewportMode: 'uncontrolled',
+          nodesConnectable: options.nodesConnectable,
           connectOnClick: options.click ?? false,
           connectionMode: options.loose ? 'loose' : 'strict',
           onChange: observeChange,
           isValidConnection: () => {
             validations += 1
+
+            if (options.validatorDisables !== undefined) {
+              policyDisable(options.validatorDisables)
+            }
 
             return true
           },
@@ -391,7 +426,13 @@ export const mount = async (
           onNodeDragStop: () => record('nodeStop'),
           onConnectStart: () => record('connectStart'),
           onConnectEnd: () => record('connectEnd'),
-          onConnect: () => record('connect'),
+          onConnect: () => {
+            record('connect')
+
+            if (options.connectDisables !== undefined) {
+              policyDisable(options.connectDisables)
+            }
+          },
           onReconnectStart: () => record('reconnectStart'),
           onReconnectEnd: () => record('reconnectEnd'),
           onReconnect: () => record('reconnect'),
@@ -445,7 +486,7 @@ export const mount = async (
       container,
       fixture,
       viewport,
-      fixture.nodes.map(({ id }) => id),
+      options.allowedTargets ?? fixture.nodes.map(({ id }) => id),
       options.controlled ? 'controlled' : 'uncontrolled',
       'uncontrolled',
       {},
@@ -453,6 +494,7 @@ export const mount = async (
       'full',
       {
         ...defaultInteractionOptions,
+        nodesConnectable: options.nodesConnectable,
         panOnDrag: options.pan ?? false,
         nodeDragThreshold: options.nodeThreshold,
         connectionDragThreshold: options.threshold,

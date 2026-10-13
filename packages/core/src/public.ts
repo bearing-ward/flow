@@ -643,3 +643,16 @@ export {
 } from './domain/flow-node-drag-threshold.schema.ts'
 
 export type { NodeDragThreshold } from './domain/flow-node-drag-threshold.schema.ts'
+
+export {
+  MouseButtonSchema,
+  PanOnDragSchema,
+  effectiveConnectability,
+  selectionForDragActivation,
+  admitsPanButton,
+} from './domain/flow-interaction-policy.schema.ts'
+
+export type {
+  MouseButton,
+  PanOnDrag,
+} from './domain/flow-interaction-policy.schema.ts'

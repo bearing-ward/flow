@@ -1,4 +1,5 @@
 import {
+  effectiveConnectability,
   FlowNodeSchema,
   FlowEdgeSchema,
   MeasuredNodeSchema,
@@ -3976,6 +3977,38 @@ export const createFlowHost = (
       }
     }
 
+    const browserHandleEligible = (
+      nodeId: string,
+      handleId: string
+    ): boolean => {
+      const node = document.nodes.find((item) => item.id === nodeId)
+
+      return (
+        effectiveConnectability({
+          node,
+          nodesConnectable: options.nodesConnectable ?? true,
+        }) &&
+        node?.handles?.some((handle) => handle.id === handleId) === true &&
+        node !== undefined &&
+        graphFor().nodes.get(node.id)?.hidden === false
+      )
+    }
+
+    const eligibleHandleElement = (element: HTMLElement): boolean =>
+      browserHandleEligible(
+        element.dataset.nodeId ?? '',
+        element.dataset.handleId ?? ''
+      )
+
+    const currentBrowserHandle = (
+      node: FlowNode,
+      handle: FlowHandle
+    ): boolean =>
+      browserHandleEligible(node.id, handle.id) &&
+      document.nodes
+        .find(({ id }) => id === node.id)
+        ?.handles?.find(({ id }) => id === handle.id)?.kind === handle.kind
+
     const connectionTargetAt = (
       source: ActiveClickConnection,
       clientX: number,
@@ -3985,7 +4018,11 @@ export const createFlowHost = (
         .elementFromPoint(clientX, clientY)
         ?.closest<HTMLElement>('.flow-handle')
 
-      if (direct instanceof HTMLElement && viewport.contains(direct)) {
+      if (
+        direct instanceof HTMLElement &&
+        viewport.contains(direct) &&
+        eligibleHandleElement(direct)
+      ) {
         return direct
       }
 
@@ -4008,7 +4045,7 @@ export const createFlowHost = (
         if (
           node === undefined ||
           handle === undefined ||
-          node.hidden === true
+          !browserHandleEligible(node.id, handle.id)
         ) {
           continue
         }
@@ -4120,7 +4157,16 @@ export const createFlowHost = (
       }
 
       try {
-        return options.isValidConnection?.(candidate) ?? true
+        return (
+          (options.isValidConnection?.(candidate) ?? true) &&
+          browserHandleEligible(source.source, source.sourceHandle) &&
+          browserHandleEligible(targetNode.id, targetHandle.id) &&
+          findConnectionIssue(
+            document,
+            rawCandidate,
+            options.connectionMode ?? 'strict'
+          ) === undefined
+        )
       } catch {
         return false
       }
@@ -4286,7 +4332,9 @@ export const createFlowHost = (
         valid = Result.isSuccess(reconnect) && reconnect.success !== undefined
 
         if (valid) {
-          valid = acceptsPreviewCandidate(candidate)
+          valid =
+            acceptsPreviewCandidate(candidate) &&
+            currentBrowserHandle(node, handle)
         }
       }
 
@@ -4720,7 +4768,10 @@ export const createFlowHost = (
 
       if (pending.kind === 'connection-pending') {
         return (
-          options.nodesConnectable !== false &&
+          effectiveConnectability({
+            node: next.nodes.find(({ id }) => id === pending.from.nodeId),
+            nodesConnectable: options.nodesConnectable ?? true,
+          }) &&
           (options.connectionMode === 'loose' ||
             pending.from.kind === 'source') &&
           pendingHandleElement(pending.from, next) !== undefined
@@ -4909,7 +4960,10 @@ export const createFlowHost = (
       }
 
       if (
-        options.nodesConnectable === false ||
+        !effectiveConnectability({
+          node,
+          nodesConnectable: options.nodesConnectable ?? true,
+        }) ||
         event.button !== 0 ||
         (options.connectionMode !== 'loose' && handle.kind !== 'source') ||
         pendingConnection !== null ||
@@ -8888,7 +8942,18 @@ export const createFlowHost = (
 
       if (
         Result.isFailure(result) ||
-        !acceptsCustomConnection(result.success)
+        !acceptsCustomConnection(result.success) ||
+        !browserHandleEligible(started.source, started.sourceHandle) ||
+        !browserHandleEligible(targetNode.id, targetHandle.id) ||
+        document.nodes
+          .find(({ id }) => id === targetNode.id)
+          ?.handles?.find(({ id }) => id === targetHandle.id)?.kind !==
+          targetHandle.kind ||
+        findConnectionIssue(
+          document,
+          result.success,
+          options.connectionMode ?? 'strict'
+        ) !== undefined
       ) {
         if (inputKind === 'click-connect') {
           announceConnection('Connection rejected.')
@@ -9194,7 +9259,8 @@ export const createFlowHost = (
           sourceHandle: result.success.sourceHandle,
           target: result.success.target,
           targetHandle: result.success.targetHandle,
-        })
+        }) ||
+        !currentBrowserHandle(node, handle)
       ) {
         notifyReconnectEnd({
           edgeId: active.edgeId,
@@ -9257,10 +9323,6 @@ export const createFlowHost = (
         return true
       }
 
-      if (options.nodesConnectable === false) {
-        return true
-      }
-
       const node = document.nodes.find(
         (candidate) => candidate.id === handleElement.dataset.nodeId
       )
@@ -9269,7 +9331,11 @@ export const createFlowHost = (
         (candidate) => candidate.id === handleElement.dataset.handleId
       )
 
-      if (node === undefined || handle === undefined) {
+      if (
+        node === undefined ||
+        handle === undefined ||
+        !browserHandleEligible(node.id, handle.id)
+      ) {
         return true
       }
 

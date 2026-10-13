@@ -1,4 +1,6 @@
 import {
+  effectiveConnectability,
+  findConnectionIssue,
   applyNodePositionChange,
   applyNodeBoundsChange,
   applyEdgeReconnectChange,
@@ -651,6 +653,7 @@ export const FlowCanvas = defineComponent({
       default: 'free',
     },
     /** Select a node when a drag begins on it. */
+    nodesConnectable: { type: Boolean, default: true },
     selectNodesOnDrag: { type: Boolean, default: false },
     /** Allow a click on a source handle to begin a two-click connection. */
     connectOnClick: { type: Boolean, default: true },
@@ -4480,7 +4483,14 @@ export const FlowCanvas = defineComponent({
       }
 
       if (pending.kind === 'connection-pending') {
-        const source = resolvePendingHandle(pending.from)
+        const source = effectiveConnectability({
+          node: activeDocument.value.nodes.find(
+            ({ id }) => id === pending.from.nodeId
+          ),
+          nodesConnectable: props.nodesConnectable,
+        })
+          ? resolvePendingHandle(pending.from)
+          : undefined
 
         if (
           source === undefined ||
@@ -5027,6 +5037,23 @@ export const FlowCanvas = defineComponent({
       )
     }
 
+    const browserHandleEligible = (
+      nodeId: string,
+      handleId: string
+    ): boolean => {
+      const node = activeDocument.value.nodes.find((item) => item.id === nodeId)
+
+      return (
+        effectiveConnectability({
+          node,
+          nodesConnectable: props.nodesConnectable,
+        }) &&
+        node?.handles?.some((handle) => handle.id === handleId) === true &&
+        node !== undefined &&
+        graph.value.nodes.get(node.id)?.hidden === false
+      )
+    }
+
     // eslint-disable-next-line complexity -- Validation, reconstruction and proposal retain their public callback ordering in one completion boundary.
     const finishReconnection = (
       claim: ConnectionClaim,
@@ -5101,7 +5128,11 @@ export const FlowCanvas = defineComponent({
 
       if (
         Exit.isFailure(validation) ||
-        !validateConnectionAtBoundary(normalized, { kind: 'completion', claim })
+        !validateConnectionAtBoundary(normalized, {
+          kind: 'completion',
+          claim,
+        }) ||
+        !browserHandleEligible(targetNode.id, targetHandle.id)
       ) {
         return { kind: 'rejected', reason: 'invalid-target' }
       }
@@ -5164,6 +5195,7 @@ export const FlowCanvas = defineComponent({
         )
 
         if (
+          !browserHandleEligible(targetNode.id, targetHandle.id) ||
           currentEdge === undefined ||
           !canReconnectEdge(currentEdge, active.reconnect.endpoint) ||
           Exit.isFailure(currentValidation) ||
@@ -5197,6 +5229,15 @@ export const FlowCanvas = defineComponent({
       return { kind: 'rejected', reason: 'invalid-target' }
     }
 
+    const browserConnectionEligible = (
+      source: string,
+      sourceHandle: string,
+      target: string,
+      targetHandle: string
+    ): boolean =>
+      browserHandleEligible(source, sourceHandle) &&
+      browserHandleEligible(target, targetHandle)
+
     const proposeConnection = (
       claim: ConnectionClaim,
       sourceNode: FlowNode,
@@ -5219,7 +5260,13 @@ export const FlowCanvas = defineComponent({
       if (
         sourceHandle === undefined ||
         targetNode === undefined ||
-        targetHandle === undefined
+        targetHandle === undefined ||
+        !browserConnectionEligible(
+          sourceNode.id,
+          sourceHandleId,
+          targetNodeId,
+          targetHandleId
+        )
       ) {
         return { kind: 'rejected', reason: 'invalid-target' }
       }
@@ -5242,7 +5289,13 @@ export const FlowCanvas = defineComponent({
         !validateConnectionAtBoundary(validated.value, {
           kind: 'completion',
           claim,
-        })
+        }) ||
+        !browserConnectionEligible(
+          sourceNode.id,
+          sourceHandleId,
+          targetNodeId,
+          targetHandleId
+        )
       ) {
         return { kind: 'rejected', reason: 'invalid-target' }
       }
@@ -5274,6 +5327,12 @@ export const FlowCanvas = defineComponent({
       )
 
       if (
+        !browserConnectionEligible(
+          sourceNode.id,
+          sourceHandleId,
+          targetNodeId,
+          targetHandleId
+        ) ||
         Exit.isFailure(rechecked) ||
         rechecked.value.source !== validated.value.source ||
         rechecked.value.target !== validated.value.target ||
@@ -5316,7 +5375,8 @@ export const FlowCanvas = defineComponent({
       if (
         directNodeId !== undefined &&
         directHandleId !== undefined &&
-        canvas.value?.contains(targetElement ?? null)
+        canvas.value?.contains(targetElement ?? null) &&
+        browserHandleEligible(directNodeId, directHandleId)
       ) {
         return { nodeId: directNodeId, handleId: directHandleId }
       }
@@ -5336,6 +5396,16 @@ export const FlowCanvas = defineComponent({
 
       const candidates = activeDocument.value.nodes.flatMap((node) => {
         const graphNode = graph.value.nodes.get(node.id)
+
+        if (
+          !effectiveConnectability({
+            node,
+            nodesConnectable: props.nodesConnectable,
+          }) ||
+          graphNode?.hidden !== false
+        ) {
+          return []
+        }
 
         return (node.handles ?? []).flatMap((handle) => {
           const reconnectSource = source.reconnect?.endpoint === 'source'
@@ -5409,6 +5479,23 @@ export const FlowCanvas = defineComponent({
         ? { kind: 'retained', source: retained }
         : undefined
     }
+
+    const currentPreviewEligible = (
+      active: ConnectionData,
+      target:
+        | { readonly nodeId: string; readonly handleId: string }
+        | undefined,
+      candidate: FlowConnection
+    ): boolean =>
+      target !== undefined &&
+      browserHandleEligible(target.nodeId, target.handleId) &&
+      (active.reconnect !== undefined ||
+        browserHandleEligible(active.sourceNode.id, active.sourceHandle)) &&
+      findConnectionIssue(
+        activeDocument.value,
+        candidate,
+        connectionMode.value
+      ) === undefined
 
     connectionPreviewState = (
       initiating: ConnectionPreviewOwner
@@ -5515,6 +5602,10 @@ export const FlowCanvas = defineComponent({
             kind: 'preview',
             initiating,
           })
+
+          if (valid) {
+            valid = currentPreviewEligible(active, target, candidate)
+          }
         } else {
           normalized = candidate
           valid = false
@@ -6804,6 +6895,7 @@ export const FlowCanvas = defineComponent({
     ): void => {
       if (
         stateDisposed ||
+        !browserHandleEligible(node.id, handle.id) ||
         (event.key !== 'Enter' && event.key !== ' ') ||
         event.metaKey ||
         event.ctrlKey ||

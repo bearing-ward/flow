@@ -1,4 +1,5 @@
 import {
+  effectiveConnectability,
   FlowSpan,
   FlowAttribute,
   FlowChangeSchema,
@@ -271,6 +272,7 @@ export const ModelSchema = Schema.Struct({
   pointerClickReceipt: Schema.NullOr(PointerClickReceiptSchema),
   connectionRadius: ConnectionRadiusSchema,
   autoPanOnConnect: Schema.Boolean,
+  nodesConnectable: Schema.Boolean,
   panOnDrag: Schema.Boolean,
   selectionOnDrag: Schema.Boolean,
   panOnScroll: Schema.Boolean,
@@ -519,6 +521,7 @@ export interface GraphInteractionOptions {
   readonly connectionMode: ConnectionMode
   readonly connectionRadius: ConnectionRadius
   readonly autoPanOnConnect: boolean
+  readonly nodesConnectable?: boolean
   readonly panOnDrag?: boolean
   readonly selectionOnDrag?: boolean
   readonly panOnScroll?: boolean
@@ -537,6 +540,7 @@ export const defaultInteractionOptions: GraphInteractionOptions = {
   connectionMode: 'strict',
   connectionRadius: 20,
   autoPanOnConnect: true,
+  nodesConnectable: true,
   panOnDrag: false,
   selectionOnDrag: true,
   panOnScroll: false,
@@ -860,6 +864,21 @@ type PointerReleased = Extract<
   { readonly _tag: 'PointerReleased' }
 >
 
+const browserNodeEligible = (
+  model: Pick<Model, 'document' | 'measurements' | 'nodesConnectable'>,
+  nodeId: string
+): boolean =>
+  effectiveConnectability({
+    node: model.document.nodes.find(({ id }) => id === nodeId),
+    nodesConnectable: model.nodesConnectable,
+  }) &&
+  [
+    ...createFlowGraph(
+      model.document,
+      getFlowMeasuredNodes(model.document, model.measurements)
+    ).nodes.values(),
+  ].some((node) => node.id === nodeId && !node.hidden)
+
 const finishConnection = (
   model: Model,
   cleared: Model & { readonly pointerSession: null },
@@ -889,6 +908,8 @@ const finishConnection = (
     target === undefined ||
     sourceHandle === undefined ||
     targetHandle === undefined ||
+    !browserNodeEligible(model, source.id) ||
+    !browserNodeEligible(model, target.id) ||
     !model.allowedConnectionTargets.includes(target.id)
   ) {
     return { model: cleared }
@@ -980,7 +1001,11 @@ const completeKeyboardReconnection = (
     )
   )
 
-  if (Exit.isFailure(exit) || exit.value === undefined) {
+  if (
+    !browserNodeEligible(model, targetNodeId) ||
+    Exit.isFailure(exit) ||
+    exit.value === undefined
+  ) {
     return { model: { ...model, keyboardConnectionSession: null } }
   }
 
@@ -1104,6 +1129,7 @@ const pendingEligible = (
   if (pending.kind === 'connection-pending') {
     return (
       eligible(pending.from) &&
+      browserNodeEligible(model, pending.from.nodeId) &&
       (model.connectionMode === 'loose' ||
         pending.from.kind === 'source' ||
         model.keyboardConnectionSession !== null)
@@ -1239,7 +1265,11 @@ const finishPointer = (model: Model, message: PointerReleased) => {
               Schema.decodeUnknownOption(HandleIdSchema)(message.targetHandleId)
             )
 
-      if (targetNodeId === null || targetHandleId === null) {
+      if (
+        targetNodeId === null ||
+        targetHandleId === null ||
+        !browserNodeEligible(model, targetNodeId)
+      ) {
         return { model: cleared }
       }
 
@@ -1894,6 +1924,10 @@ const updateState = (
       )
 
       const pending = model.keyboardConnectionSession
+
+      if (!browserNodeEligible(model, nodeId)) {
+        return noChange(model)
+      }
 
       if (pending === null) {
         return handle?.kind === 'source'
@@ -3166,6 +3200,7 @@ const connectionPreviewState = (
       nodeId === undefined ||
       handleId === undefined ||
       handle === undefined ||
+      !browserNodeEligible(model, nodeId) ||
       !model.allowedConnectionTargets.includes(nodeId)
     ) {
       return []
@@ -3238,7 +3273,8 @@ const connectionPreviewState = (
     const valid =
       connection === null
         ? null
-        : Exit.isSuccess(
+        : browserNodeEligible(model, session.nodeId) &&
+          Exit.isSuccess(
             Effect.runSyncExit(
               validateFlowConnection(
                 model.document,
@@ -3503,6 +3539,7 @@ const connectionReleaseTarget = (
     | 'allowedConnectionTargets'
     | 'connectionMode'
     | 'connectionRadius'
+    | 'nodesConnectable'
   >,
   event: PointerReleased,
   connectionCanvas: HTMLElement
@@ -3566,6 +3603,7 @@ const connectionReleaseTarget = (
         targetNodeId === undefined ||
         targetHandleId === undefined ||
         targetHandle === undefined ||
+        !browserNodeEligible(model, targetNodeId) ||
         !allowedConnectionTargets.includes(targetNodeId)
       ) {
         return []
@@ -5368,6 +5406,9 @@ export const initialModel = (
     interactionOptions.nodeDragThreshold
   ),
   pointerClickReceipt: null,
+  nodesConnectable: Schema.decodeUnknownSync(Schema.Boolean)(
+    interactionOptions.nodesConnectable ?? true
+  ),
   panOnDrag: interactionOptions.panOnDrag ?? false,
   selectionOnDrag: interactionOptions.selectionOnDrag ?? true,
   panOnScroll: interactionOptions.panOnScroll ?? false,
