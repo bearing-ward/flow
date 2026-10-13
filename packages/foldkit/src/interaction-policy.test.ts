@@ -1,5 +1,10 @@
-import { decodeFlowDocument, NodeIdSchema, HandleIdSchema } from '@flow/core'
-import { Effect } from 'effect'
+import {
+  decodeFlowDocument,
+  NodeIdSchema,
+  HandleIdSchema,
+  PanOnDragSchema,
+} from '@flow/core'
+import { Effect, Schema } from 'effect'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -209,4 +214,94 @@ describe('selectNodesOnDrag', () => {
       expect(result.outMessage !== undefined).toBe(selectable)
     }
   )
+})
+
+describe('panOnDrag', () => {
+  it.each(
+    [true, false, [], [1, 2], [2, 2], [3, 4]].map((value) => ({ value }))
+  )('button membership $value', ({ value }) => {
+    const panOnDrag = Schema.decodeUnknownSync(PanOnDragSchema)(value)
+
+    const model = initialModel(
+      document,
+      { x: 0, y: 0, zoom: 1 },
+      [],
+      'uncontrolled',
+      'uncontrolled',
+      'full',
+      { ...defaultInteractionOptions, panOnDrag }
+    )
+
+    for (const button of Schema.decodeUnknownSync(
+      Schema.Array(Schema.Literals([0, 1, 2, 3, 4]))
+    )([0, 1, 2, 3, 4])) {
+      const result = update(
+        model,
+        Message.GestureDown({
+          button,
+          pointerId: 1,
+          clientX: 0,
+          clientY: 0,
+          nodeId: null,
+          direction: null,
+          allowPan: true,
+          screenX: 0,
+          screenY: 0,
+        })
+      )
+
+      const admitted =
+        panOnDrag === true
+          ? button === 0
+          : panOnDrag !== false && panOnDrag.includes(button)
+
+      expect(result.model.gestureSession?.kind === 'viewport-pan').toBe(
+        admitted
+      )
+      expect(result.model.gestureSession?.kind === 'selection').toBe(
+        !admitted && button === 0
+      )
+    }
+  })
+
+  it('omitted public button remains primary and controlled viewport stays accepted', () => {
+    const model = initialModel(
+      document,
+      { x: 0, y: 0, zoom: 1 },
+      [],
+      'uncontrolled',
+      'controlled',
+      'full',
+      { ...defaultInteractionOptions, panOnDrag: true }
+    )
+
+    const down = update(
+      model,
+      Message.GestureDown({
+        pointerId: 1,
+        clientX: 0,
+        clientY: 0,
+        nodeId: null,
+        direction: null,
+        allowPan: true,
+        screenX: 0,
+        screenY: 0,
+      })
+    )
+
+    expect(down.model.gestureSession?.kind).toBe('viewport-pan')
+
+    const moved = update(
+      down.model,
+      Message.GestureMoved({
+        pointerId: 1,
+        flowX: 30,
+        flowY: 20,
+        screenX: 30,
+        screenY: 20,
+      })
+    )
+
+    expect(moved.model.viewport).toStrictEqual(model.viewport)
+  })
 })

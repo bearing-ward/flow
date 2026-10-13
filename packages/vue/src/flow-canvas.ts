@@ -1,5 +1,7 @@
 import {
   effectiveConnectability,
+  PanOnDragSchema,
+  admitsPanButton,
   findConnectionIssue,
   applyNodePositionChange,
   applyNodeBoundsChange,
@@ -566,6 +568,8 @@ interface SelectionEndPayload {
   readonly reason: string
 }
 
+const panOnDragProp: PropType<typeof PanOnDragSchema.Type> = [Boolean, Array]
+
 // SAFETY: FlowCanvas decodes document, node, and edge props before graph use; Vue's PropType supplies their static contracts.
 export const FlowCanvas = defineComponent({
   name: 'FlowCanvas',
@@ -636,9 +640,8 @@ export const FlowCanvas = defineComponent({
       default: 20,
     },
     autoPanOnConnect: { type: Boolean, default: true },
-    /** Enable primary-button viewport dragging. Shift-drag remains available for selection. */
     panOnDrag: {
-      type: Boolean,
+      type: panOnDragProp,
       default: true,
     },
     /** Start a selection rectangle on an unmodified primary-button drag. */
@@ -1461,6 +1464,15 @@ export const FlowCanvas = defineComponent({
     let viewportObservation: ViewportObservation | undefined
 
     const session = shallowRef<Session>()
+
+    S.decodeUnknownSync(PanOnDragSchema)(props.panOnDrag)
+    watch(
+      () => props.panOnDrag,
+      (value) => {
+        S.decodeUnknownSync(PanOnDragSchema)(value)
+      },
+      { flush: 'sync', deep: true }
+    )
 
     let nodeDragThreshold: number | undefined = decodeNodeDragThreshold(
       props.nodeDragThreshold
@@ -6196,7 +6208,7 @@ export const FlowCanvas = defineComponent({
       element: HTMLElement,
       direction: NodeResizeDirection
     ): void => {
-      if (stateDisposed) {
+      if (stateDisposed || event.button !== 0) {
         return
       }
 
@@ -6705,11 +6717,12 @@ export const FlowCanvas = defineComponent({
       const { target, currentTarget } = event
 
       if (
-        event.button !== 0 ||
         session.value !== undefined ||
         !(target instanceof Element) ||
         !(currentTarget instanceof HTMLElement) ||
-        target.closest('[data-node-id]') !== null
+        target.closest('[data-node-id]') !== null ||
+        (event.button !== 0 &&
+          target.closest('[data-flow-edge-hit], [data-edge-id]') !== null)
       ) {
         return
       }
@@ -6720,11 +6733,18 @@ export const FlowCanvas = defineComponent({
       const panKeyRequired = props.panActivationKeyCode
       const panKeyActive = activationKeyIsPressed(panKeyRequired)
 
-      const isSelection = event.shiftKey || props.selectionOnDrag
+      const isSelection =
+        event.button === 0 && (event.shiftKey || props.selectionOnDrag)
 
       if (
         excludedFromDrag ||
-        (!isSelection && (excludedFromPan || !props.panOnDrag || !panKeyActive))
+        (!isSelection &&
+          (excludedFromPan ||
+            !admitsPanButton({
+              panOnDrag: props.panOnDrag ?? false,
+              button: event.button,
+            }) ||
+            !panKeyActive))
       ) {
         return
       }
@@ -8622,6 +8642,21 @@ export const FlowCanvas = defineComponent({
               target instanceof Element &&
               target.closest('[data-node-id], [data-flow-edge-hit]') === null
             ) {
+              if (
+                event.button === 2 &&
+                admitsPanButton({
+                  panOnDrag: props.panOnDrag ?? false,
+                  button: 2,
+                }) &&
+                activationKeyIsPressed(props.panActivationKeyCode) &&
+                !hasClassAncestor(target, props.noPanClassName) &&
+                !hasClassAncestor(target, props.noDragClassName)
+              ) {
+                event.preventDefault()
+
+                return
+              }
+
               emit(
                 'paneContextMenu',
                 clientToFlow(event.clientX, event.clientY)

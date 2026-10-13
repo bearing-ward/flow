@@ -7,6 +7,8 @@ import {
   admitsPanButton,
   selectionForDragActivation,
 } from './flow-interaction-policy.schema.ts'
+import { applySelectionSetChange } from './flow-runtime.schema.ts'
+import { NodeIdSchema } from './flow-values.ts'
 import { decodeFlowDocument } from './flow.schema.ts'
 
 const document = Effect.runSync(
@@ -59,6 +61,66 @@ describe('selectNodesOnDrag', () => {
         edgeIds: ['e'],
       })
     }
+  })
+})
+
+describe('selectNodesOnDrag current membership', () => {
+  it('keeps hidden membership in the proposal for core selection validity', () => {
+    const current = {
+      ...document,
+      nodes: document.nodes.map((node) => ({
+        ...node,
+        hidden: node.id === 'b',
+      })),
+    }
+
+    const change = selectionForDragActivation({
+      document: current,
+      nodeId: NodeIdSchema.make('a'),
+      selectNodesOnDrag: true,
+    })
+
+    expect(change).toStrictEqual({
+      kind: 'selection-set',
+      nodeIds: ['a', 'b'],
+      edgeIds: ['e'],
+    })
+
+    if (change === undefined) {
+      throw new Error('Missing selection proposal')
+    }
+
+    expect(applySelectionSetChange(current, change)).toBeUndefined()
+  })
+
+  it('does not propose for disabled missing or nonselectable dragged nodes', () => {
+    expect(
+      selectionForDragActivation({
+        document,
+        nodeId: NodeIdSchema.make('a'),
+        selectNodesOnDrag: false,
+      })
+    ).toBeUndefined()
+    expect(
+      selectionForDragActivation({
+        document,
+        nodeId: NodeIdSchema.make('missing'),
+        selectNodesOnDrag: true,
+      })
+    ).toBeUndefined()
+
+    const current = {
+      ...document,
+      nodes: document.nodes.map((node) => ({ ...node, selectable: false })),
+    }
+
+    expect(
+      selectionForDragActivation({
+        document: current,
+        nodeId: NodeIdSchema.make('a'),
+        selectNodesOnDrag: true,
+      })
+    ).toBeUndefined()
   })
 })
 

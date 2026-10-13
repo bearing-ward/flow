@@ -1,5 +1,7 @@
 import {
   effectiveConnectability,
+  PanOnDragSchema,
+  admitsPanButton,
   selectionForDragActivation,
   FlowNodeSchema,
   FlowEdgeSchema,
@@ -336,14 +338,7 @@ export const FlowMountOptionsSchema = S.Struct({
   connectionDragThreshold: S.optional(ConnectionDragThresholdSchema),
   nodeDragThreshold: S.optional(NodeDragThresholdSchema),
   connectOnClick: S.optional(S.Boolean),
-  panOnDrag: S.optional(
-    S.Union([
-      S.Literals([true, false]),
-      S.Array(
-        S.Int.check(S.isGreaterThanOrEqualTo(0), S.isLessThanOrEqualTo(4))
-      ),
-    ])
-  ),
+  panOnDrag: S.optional(PanOnDragSchema),
   panActivationModifier: S.optional(
     S.Literals(['shift', 'alt', 'control', 'meta', 'none'])
   ),
@@ -749,7 +744,7 @@ export interface FlowHostOptions {
     | undefined
   readonly nodeDragThreshold?: number | undefined
   readonly connectOnClick?: boolean | undefined
-  readonly panOnDrag?: boolean | readonly number[] | undefined
+  readonly panOnDrag?: typeof PanOnDragSchema.Type | undefined
   readonly panActivationModifier?:
     | 'shift'
     | 'alt'
@@ -883,13 +878,6 @@ const isActivationModifierPressed = (
   (modifier === 'alt' && event.altKey) ||
   (modifier === 'control' && event.ctrlKey) ||
   (modifier === 'meta' && event.metaKey)
-
-const isPanButtonEnabled = (
-  option: boolean | readonly number[] | undefined,
-  button: number
-): boolean =>
-  option !== false &&
-  (Array.isArray(option) ? option.includes(button) : button === 0)
 
 const isSelectionActivationEnabled = (
   options: FlowHostOptions,
@@ -1677,6 +1665,10 @@ export const createFlowHost = (
   initialDocument: FlowDocument,
   options: FlowHostOptions
 ) => {
+  const panOnDrag = S.decodeUnknownSync(PanOnDragSchema)(
+    options.panOnDrag ?? true
+  )
+
   const nodeDragThreshold = decodeNodeDragThreshold(options.nodeDragThreshold)
 
   const connectionDragThreshold = S.decodeUnknownSync(
@@ -7076,7 +7068,7 @@ export const createFlowHost = (
             event: PointerEvent,
             resizeHandle: HTMLButtonElement
           ): void => {
-            if (destroyed) {
+            if (destroyed || event.button !== 0) {
               return
             }
 
@@ -7921,15 +7913,11 @@ export const createFlowHost = (
         return
       }
 
-      if (
-        event.button !== 0 ||
-        hasCanvasPointerGesture() ||
-        isCanvasGraphTarget(target)
-      ) {
+      if (hasCanvasPointerGesture() || isCanvasGraphTarget(target)) {
         return
       }
 
-      if (isSelectionActivationEnabled(options, event)) {
+      if (event.button === 0 && isSelectionActivationEnabled(options, event)) {
         const pointerStart = pointerInCanvas(event)
 
         if (!runEffect(browser.capturePointer(canvas, event.pointerId))) {
@@ -7973,7 +7961,7 @@ export const createFlowHost = (
       }
 
       if (
-        !isPanButtonEnabled(options.panOnDrag, event.button) ||
+        !admitsPanButton({ panOnDrag, button: event.button }) ||
         !isActivationModifierPressed(
           event,
           options.panActivationModifier ?? 'none'
@@ -8041,7 +8029,7 @@ export const createFlowHost = (
 
       if (
         interactionMode !== 'pan' ||
-        !isPanButtonEnabled(options.panOnDrag, event.button) ||
+        !admitsPanButton({ panOnDrag, button: event.button }) ||
         !isActivationModifierPressed(
           event,
           options.panActivationModifier ?? 'none'
@@ -10094,6 +10082,25 @@ export const createFlowHost = (
     }
 
     const onCanvasContextMenu = (event: MouseEvent): void => {
+      if (
+        event.button === 2 &&
+        !isCanvasGraphTarget(event.target) &&
+        !isCanvasUiTarget(event.target) &&
+        !(
+          event.target instanceof Element &&
+          event.target.closest('.nopan, [data-flow-no-pan]') !== null
+        ) &&
+        admitsPanButton({ panOnDrag, button: 2 }) &&
+        isActivationModifierPressed(
+          event,
+          options.panActivationModifier ?? 'none'
+        )
+      ) {
+        event.preventDefault()
+
+        return
+      }
+
       dispatchCanvasEvent('ContextMenu', event)
 
       if (options.onSelectionContextMenu === undefined) {

@@ -1,4 +1,12 @@
 export {
+  invalidPanHost,
+  adoptViewport,
+  adoptConnection,
+  removeHandle,
+  selectOtherNode,
+  panPolicy,
+  invalidPan,
+  adoptSelection,
   policyDisable,
   invalidNodeConstructors,
   nodeThreshold,

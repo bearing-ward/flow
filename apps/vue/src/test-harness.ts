@@ -1,5 +1,5 @@
-import { FlowEditErrorSchema, decodeFlowDocument } from '@flow/core'
 import type {
+  PanOnDrag,
   FlowDocument,
   FlowChange,
   NodeBoundsChange,
@@ -20,6 +20,7 @@ import type {
   ConnectionPreviewState,
   FlowDefaultEdgeOptions,
 } from '@flow/core'
+import { FlowEditErrorSchema, decodeFlowDocument } from '@flow/core'
 import {
   FlowCanvas,
   useEdges,
@@ -296,6 +297,7 @@ interface TestApi {
 }
 
 interface CanvasHarnessProps {
+  nodesConnectable?: boolean
   document: FlowDocument
   documentMode: 'controlled' | 'uncontrolled'
   viewport: Viewport
@@ -309,7 +311,7 @@ interface CanvasHarnessProps {
   connectionPreview?: VueComponent<{
     readonly preview: ConnectionPreviewState
   }>
-  panOnDrag?: boolean
+  panOnDrag?: PanOnDrag
   selectionOnDrag?: boolean
   panOnScroll?: boolean
   panOnScrollSpeed?: number
@@ -354,7 +356,8 @@ interface CanvasHarnessProps {
 }
 
 interface GestureHarnessOptions {
-  readonly panOnDrag?: boolean
+  readonly nodesConnectable?: boolean
+  readonly panOnDrag?: PanOnDrag
   readonly selectionOnDrag?: boolean
   readonly panOnScroll?: boolean
   readonly panOnScrollSpeed?: number

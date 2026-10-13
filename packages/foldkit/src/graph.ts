@@ -1,5 +1,8 @@
 import {
   effectiveConnectability,
+  MouseButtonSchema,
+  PanOnDragSchema,
+  admitsPanButton,
   selectionForDragActivation,
   FlowSpan,
   FlowAttribute,
@@ -275,7 +278,7 @@ export const ModelSchema = Schema.Struct({
   autoPanOnConnect: Schema.Boolean,
   nodesConnectable: Schema.Boolean,
   selectNodesOnDrag: Schema.Boolean,
-  panOnDrag: Schema.Boolean,
+  panOnDrag: PanOnDragSchema,
   selectionOnDrag: Schema.Boolean,
   panOnScroll: Schema.Boolean,
   panOnScrollSpeed: Schema.Finite,
@@ -459,6 +462,7 @@ export const Message = FoldMessage.defineMessageUnion({
   },
   ConnectionAutoPanFrame: {},
   GestureDown: {
+    button: Schema.optional(MouseButtonSchema),
     pointerId: Schema.Number,
     clientX: Schema.Number,
     clientY: Schema.Number,
@@ -525,7 +529,7 @@ export interface GraphInteractionOptions {
   readonly autoPanOnConnect: boolean
   readonly selectNodesOnDrag?: boolean
   readonly nodesConnectable?: boolean
-  readonly panOnDrag?: boolean
+  readonly panOnDrag?: typeof PanOnDragSchema.Type
   readonly selectionOnDrag?: boolean
   readonly panOnScroll?: boolean
   readonly panOnScrollSpeed?: number
@@ -2071,6 +2075,7 @@ const updateState = (
         : noChange(model)
     },
     GestureDown: ({
+      button = 0,
       pointerId,
       clientX,
       clientY,
@@ -2085,7 +2090,10 @@ const updateState = (
       }
 
       if (nodeId === null) {
-        if (allowPan && model.panOnDrag) {
+        if (
+          allowPan &&
+          admitsPanButton({ panOnDrag: model.panOnDrag, button })
+        ) {
           return {
             model: {
               ...model,
@@ -2103,7 +2111,7 @@ const updateState = (
           }
         }
 
-        if (!model.selectionOnDrag) {
+        if (button !== 0 || !model.selectionOnDrag) {
           return noChange(model)
         }
 
@@ -2123,7 +2131,7 @@ const updateState = (
         }
       }
 
-      if (direction === null) {
+      if (button !== 0 || direction === null) {
         return noChange(model)
       }
 
@@ -2834,12 +2842,26 @@ const shouldIgnoreNodePointer = (target: Element): boolean => {
   )
 }
 
+const admitsNativeButton = (
+  message: GraphMessageData,
+  button: typeof MouseButtonSchema.Type,
+  target: Element,
+  panOnDrag: typeof PanOnDragSchema.Type
+): boolean =>
+  button === 0 ||
+  (Predicate.isTagged('GestureDown')(message) &&
+    message.nodeId === null &&
+    message.allowPan &&
+    target.closest('[data-edge-id]') === null &&
+    admitsPanButton({ panOnDrag, button }))
+
 const beginPointer = (
   pointerId: number,
   clientX: number,
   clientY: number,
   target: EventTarget | null,
-  viewport: CoreViewport
+  viewport: CoreViewport,
+  button: typeof MouseButtonSchema.Type
 ): Option.Option<GraphMessageData> => {
   let targetElement: Element | null = null
 
@@ -2892,6 +2914,7 @@ const beginPointer = (
   if (nodeId === null) {
     return Option.some(
       Message.GestureDown({
+        button,
         pointerId,
         clientX: flowX,
         clientY: flowY,
@@ -2911,6 +2934,7 @@ const beginPointer = (
   if (direction !== null) {
     return Option.some(
       Message.GestureDown({
+        button,
         pointerId,
         clientX,
         clientY,
@@ -4378,7 +4402,7 @@ export const createPointerResource = (initial: Model) => {
       'button' | 'pointerId' | 'clientX' | 'clientY' | 'target'
     >
   ): Option.Option<never> => {
-    if (!admissionOpen() || raw.button !== 0) {
+    if (!admissionOpen() || !Schema.is(MouseButtonSchema)(raw.button)) {
       return Option.none()
     }
 
@@ -4397,7 +4421,8 @@ export const createPointerResource = (initial: Model) => {
       raw.clientX,
       raw.clientY,
       raw.target,
-      current.viewport
+      current.viewport,
+      raw.button
     )
 
     if (Option.isNone(classified)) {
@@ -4405,6 +4430,10 @@ export const createPointerResource = (initial: Model) => {
     }
 
     const down = classified.value
+
+    if (!admitsNativeButton(down, raw.button, raw.target, current.panOnDrag)) {
+      return Option.none()
+    }
 
     if (nativeCurrent !== undefined) {
       releaseCapture(nativeCurrent)
@@ -5382,10 +5411,13 @@ const PointerEvents = Subscription.make<Model, GraphMessageData>()((entry) => ({
     }
   ),
   selectionContextMenu: entry(
-    { enabled: Schema.Boolean },
+    { instanceId: Schema.String, panOnDrag: PanOnDragSchema },
     {
-      modelToDependencies: () => ({ enabled: true }),
-      dependenciesToStream: () =>
+      modelToDependencies: (model) => ({
+        instanceId: model.instanceId,
+        panOnDrag: model.panOnDrag,
+      }),
+      dependenciesToStream: ({ instanceId, panOnDrag }) =>
         Subscription.fromEventFilterMapPreventDefault({
           target: document,
           type: 'contextmenu',
@@ -5397,12 +5429,29 @@ const PointerEvents = Subscription.make<Model, GraphMessageData>()((entry) => ({
                 ? target.closest('.flow-foldkit-canvas')
                 : null
 
-            if (canvas === null || !(target instanceof Element)) {
+            if (
+              canvas === null ||
+              canvas !== canvasForInstance(instanceId) ||
+              !(target instanceof Element)
+            ) {
               return Option.none()
             }
 
             const node = target.closest<HTMLElement>('[data-node-id]')
             const edge = target.closest<HTMLElement>('[data-edge-id]')
+
+            if (
+              event.button === 2 &&
+              node === null &&
+              edge === null &&
+              !shouldIgnoreNodePointer(target) &&
+              target.closest(
+                '[data-flow-no-pan], .flow-flow__nopan, .flow-foldkit-nopan'
+              ) === null &&
+              admitsPanButton({ panOnDrag, button: 2 })
+            ) {
+              return Option.some(Message.IgnoreInput({}))
+            }
 
             return Option.some(
               Message.ObserveMouse({
@@ -5453,7 +5502,9 @@ export const initialModel = (
   nodesConnectable: Schema.decodeUnknownSync(Schema.Boolean)(
     interactionOptions.nodesConnectable ?? true
   ),
-  panOnDrag: interactionOptions.panOnDrag ?? false,
+  panOnDrag: Schema.decodeUnknownSync(PanOnDragSchema)(
+    interactionOptions.panOnDrag ?? false
+  ),
   selectionOnDrag: interactionOptions.selectionOnDrag ?? true,
   panOnScroll: interactionOptions.panOnScroll ?? false,
   panOnScrollSpeed: interactionOptions.panOnScrollSpeed ?? 1,

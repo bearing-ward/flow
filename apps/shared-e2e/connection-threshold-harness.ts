@@ -1,16 +1,19 @@
-import { Effect, Schema } from 'effect'
+import { Effect, Schema, Match } from 'effect'
 import { Runtime } from 'foldkit'
 import { createApp, h, shallowRef, nextTick } from 'vue'
 
 import {
   decodeFlowDocument,
   FlowChangeSchema,
+  applySelectionSetChange,
 } from '../../packages/core/dist/public.js'
 import type {
   FlowChange,
   FlowDocument,
   FlowSnapshot,
   ConnectionPreviewSnapshot,
+  PanOnDragSchema,
+  Viewport,
 } from '../../packages/core/dist/public.js'
 import {
   createProgram,
@@ -36,6 +39,11 @@ import '../../packages/vue/dist/style.css'
 import '../../packages/foldkit/dist/style.css'
 
 export interface Options {
+  viewportControlled?: boolean
+  panKey?: boolean
+  validatorRemovesHandle?: boolean
+  radiusCandidate?: boolean
+  selectionOnDrag?: boolean
   selectNodesOnDrag?: boolean | undefined
   sourceSelected?: boolean | undefined
   sourceSelectable?: boolean | undefined
@@ -58,7 +66,7 @@ export interface Options {
   loose?: boolean
   edge?: boolean
   edgeZIndex?: number
-  pan?: boolean
+  pan?: typeof PanOnDragSchema.Type | undefined
   controlled?: boolean
   reentrant?: 'dispose' | 'replace'
 }
@@ -111,6 +119,14 @@ let state: () => Promise<FlowSnapshot | null> = () => Promise.resolve(null)
 
 type ThresholdInput = number | string | null | undefined
 
+type PanInput = boolean | readonly (number | string)[] | null | undefined
+
+let replacePan: (value: PanInput) => void = () => {
+  throw new Error('Vue is not mounted')
+}
+
+export const panPolicy = (value: PanInput) => replacePan(value)
+
 let setNodeThreshold: (value: ThresholdInput) => void = () => {
   throw new Error('Vue is not mounted')
 }
@@ -122,6 +138,22 @@ let setThreshold: (value: ThresholdInput) => void = () => {
 let rawEvents: (typeof InteractionEventSchema.Encoded)[] = []
 
 let viewportEvents: string[] = []
+
+let viewportProposals: Viewport[] = []
+
+let replaceViewport: (viewport: Viewport) => void = () => {
+  throw new Error('No mounted viewport')
+}
+
+export const adoptViewport = () => {
+  const proposal = viewportProposals.at(-1)
+
+  if (proposal === undefined) {
+    throw new Error('Missing viewport proposal')
+  }
+
+  replaceViewport(proposal)
+}
 
 let events: string[] = []
 
@@ -155,6 +187,39 @@ let replace: (document: FlowDocument) => void = (next) => {
   fixture = next
 }
 
+export const adoptConnection = () => {
+  const proposal = changes.findLast((change) => change.kind === 'edge-add')
+
+  if (proposal?.kind !== 'edge-add') {
+    throw new Error('Missing connection proposal')
+  }
+
+  replace({ ...fixture, edges: [...fixture.edges, proposal.edge] })
+}
+
+export const removeHandle = (id: string) =>
+  replace({
+    ...fixture,
+    nodes: fixture.nodes.map((node) =>
+      node.id === id ? { ...node, handles: [] } : node
+    ),
+  })
+
+export const selectOtherNode = async () => {
+  const snapshot = await state()
+
+  if (snapshot === null) {
+    throw new Error('Missing snapshot')
+  }
+
+  replace({
+    ...snapshot.document,
+    nodes: snapshot.document.nodes.map((node) =>
+      node.id === 'source-next' ? { ...node, selected: true } : node
+    ),
+  })
+}
+
 export const policyDisable = (id: string) =>
   replace({
     ...fixture,
@@ -162,6 +227,22 @@ export const policyDisable = (id: string) =>
       node.id === id ? { ...node, connectable: false } : node
     ),
   })
+
+export const adoptSelection = () => {
+  const proposal = changes.findLast((change) => change.kind === 'selection-set')
+
+  if (proposal?.kind !== 'selection-set') {
+    throw new Error('Missing selection proposal')
+  }
+
+  const next = applySelectionSetChange(fixture, proposal)
+
+  if (next === undefined) {
+    throw new Error('Invalid selection proposal')
+  }
+
+  replace(next)
+}
 
 export const frames = (count = 6): Promise<boolean> =>
   Effect.runPromise(
@@ -259,13 +340,27 @@ export const mount = async (
           : node.selected,
       selectable:
         node.id === 'source' ? options.sourceSelectable : node.selectable,
-      connectable:
-        node.id === 'source'
-          ? options.sourceConnectable
-          : options.targetConnectable,
+      connectable: Match.value(node.id).pipe(
+        Match.when('source', () => options.sourceConnectable),
+        Match.when('target', () => options.targetConnectable),
+        Match.orElse(() => node.connectable)
+      ),
     })),
   }
+
+  if (options.radiusCandidate) {
+    fixture = {
+      ...fixture,
+      nodes: fixture.nodes.map((node) =>
+        node.id === 'original'
+          ? { ...node, position: { x: 290, y: 208 }, connectable: false }
+          : node
+      ),
+    }
+  }
+
   viewportEvents = []
+  viewportProposals = []
   rawEvents = []
   events = []
   changes = []
@@ -280,6 +375,14 @@ export const mount = async (
 
   const observeChange = (change: FlowChange) => {
     changes.push(change)
+
+    if (change.kind === 'viewport') {
+      viewportProposals.push(change.viewport)
+    }
+
+    if (change.kind === 'selection-set') {
+      events.push('selection')
+    }
 
     if (options.acknowledgeNode && change.kind === 'node-position') {
       fixture = {
@@ -361,6 +464,9 @@ export const mount = async (
   if (host === 'vanilla') {
     const controller = mountFlow(root, fixture, {
       documentMode: options.controlled ? 'controlled' : 'uncontrolled',
+      selectionOnDrag: options.selectionOnDrag,
+      panOnDrag: options.pan,
+      panActivationModifier: options.panKey ? 'alt' : 'none',
       selectNodesOnDrag: options.selectNodesOnDrag,
       nodesConnectable: options.nodesConnectable,
       nodeDragThreshold: options.nodeThreshold,
@@ -368,12 +474,16 @@ export const mount = async (
       connectOnClick: options.click ?? false,
       connectionMode: options.loose ? 'loose' : 'strict',
       viewport: {
-        mode: 'uncontrolled',
+        mode: options.viewportControlled ? 'controlled' : 'uncontrolled',
         initial: viewport,
         limits: { minZoom: 0.25, maxZoom: 4 },
       },
       isValidConnection: () => {
         validations += 1
+
+        if (options.validatorRemovesHandle) {
+          removeHandle('target')
+        }
 
         if (options.validatorDisables !== undefined) {
           policyDisable(options.validatorDisables)
@@ -384,6 +494,9 @@ export const mount = async (
       onNodeDragStart: () => record('nodeStart'),
       onNodeDrag: () => record('nodeMove'),
       onNodeDragStop: () => record('nodeStop'),
+      onPaneContextMenu: () => record('paneContext'),
+      onNodeContextMenu: () => record('nodeContext'),
+      onEdgeContextMenu: () => record('edgeContext'),
       onConnectStart: () => record('connectStart'),
       onConnectEnd: () => record('connectEnd'),
       onConnect: () => record('connect'),
@@ -393,6 +506,10 @@ export const mount = async (
     })
 
     controller.subscribe(observeChange)
+    controller.subscribeViewport((event) => {
+      viewportEvents.push(event.kind)
+    })
+    replaceViewport = (value) => controller.updateViewport(value)
     dispose = () => {
       controller.destroy()
       clear()
@@ -403,6 +520,8 @@ export const mount = async (
     preview = () => controller.getConnectionPreview()
     await controller.updateNodeInternals(fixture.nodes.map(({ id }) => id))
   } else if (host === 'vue') {
+    const pan = shallowRef(options.pan)
+    const viewportState = shallowRef(viewport)
     const documentState = shallowRef(fixture)
     const threshold = shallowRef(options.threshold)
     const nodeThreshold = shallowRef(options.nodeThreshold)
@@ -414,15 +533,19 @@ export const mount = async (
           ref: component,
           document: documentState.value,
           documentMode: options.controlled ? 'controlled' : 'uncontrolled',
-          viewport,
-          viewportMode: 'uncontrolled',
-          ...(options.selectNodesOnDrag === undefined ? {} : { selectNodesOnDrag: options.selectNodesOnDrag }),
-          ...(options.nodesConnectable === undefined ? {} : { nodesConnectable: options.nodesConnectable }),
+          viewport: viewportState.value,
+          viewportMode: options.viewportControlled
+            ? 'controlled'
+            : 'uncontrolled',
           connectOnClick: options.click ?? false,
           connectionMode: options.loose ? 'loose' : 'strict',
           onChange: observeChange,
           isValidConnection: () => {
             validations += 1
+
+            if (options.validatorRemovesHandle) {
+              removeHandle('target')
+            }
 
             if (options.validatorDisables !== undefined) {
               policyDisable(options.validatorDisables)
@@ -431,11 +554,17 @@ export const mount = async (
             return true
           },
           onViewportStart: () => viewportEvents.push('start'),
-          onViewportChange: () => viewportEvents.push('change'),
+          onViewportChange: (value: Viewport) => {
+            viewportEvents.push('change')
+            viewportProposals.push(value)
+          },
           onViewportEnd: () => viewportEvents.push('end'),
           onNodeDragStart: () => record('nodeStart'),
           onNodeDrag: () => record('nodeMove'),
           onNodeDragStop: () => record('nodeStop'),
+          onPaneContextMenu: () => record('paneContext'),
+          onNodeContextMenu: () => record('nodeContext'),
+          onEdgeContextMenu: () => record('edgeContext'),
           onConnectStart: () => record('connectStart'),
           onConnectEnd: () => record('connectEnd'),
           onConnect: () => {
@@ -451,6 +580,32 @@ export const mount = async (
           onConnectProgress: () => record('connectProgress'),
           onReconnectProgress: () => record('reconnectProgress'),
         } satisfies InstanceType<typeof FlowCanvas>['$props']
+
+        if (options.panKey) {
+          Object.assign(properties, { panActivationKeyCode: 'Alt' })
+        }
+
+        if (options.selectionOnDrag !== undefined) {
+          Object.assign(properties, {
+            selectionOnDrag: options.selectionOnDrag,
+          })
+        }
+
+        if (pan.value !== undefined) {
+          Object.assign(properties, { panOnDrag: pan.value })
+        }
+
+        if (options.selectNodesOnDrag !== undefined) {
+          Object.assign(properties, {
+            selectNodesOnDrag: options.selectNodesOnDrag,
+          })
+        }
+
+        if (options.nodesConnectable !== undefined) {
+          Object.assign(properties, {
+            nodesConnectable: options.nodesConnectable,
+          })
+        }
 
         if (nodeThreshold.value !== undefined) {
           Object.assign(properties, { nodeDragThreshold: nodeThreshold.value })
@@ -474,7 +629,19 @@ export const mount = async (
     }
 
     replace = (document) => {
+      if (!options.controlled) {
+        component.value?.editor.updateDocument(document)
+      }
+
       documentState.value = document
+    }
+
+    replaceViewport = (value) => {
+      viewportState.value = value
+    }
+
+    replacePan = (value) => {
+      Reflect.set(pan, 'value', value)
     }
 
     setNodeThreshold = (value) => {
@@ -500,7 +667,7 @@ export const mount = async (
       viewport,
       options.allowedTargets ?? fixture.nodes.map(({ id }) => id),
       options.controlled ? 'controlled' : 'uncontrolled',
-      'uncontrolled',
+      options.viewportControlled ? 'controlled' : 'uncontrolled',
       {},
       undefined,
       'full',
@@ -508,6 +675,7 @@ export const mount = async (
         ...defaultInteractionOptions,
         selectNodesOnDrag: options.selectNodesOnDrag ?? false,
         nodesConnectable: options.nodesConnectable ?? true,
+        selectionOnDrag: options.selectionOnDrag ?? true,
         panOnDrag: options.pan ?? false,
         nodeDragThreshold: options.nodeThreshold,
         connectionDragThreshold: options.threshold,
@@ -518,9 +686,15 @@ export const mount = async (
 
     const active = Runtime.embed<typeof ports, never, 'Element'>(program)
     const client = createFoldkitSnapshotClient(active.ports)
-    active.ports.viewportEvents.subscribe((event) =>
+    active.ports.viewportEvents.subscribe((event) => {
       viewportEvents.push(event.kind)
-    )
+
+      if (event.kind === 'change') {
+        viewportProposals.push(event.viewport)
+      }
+    })
+    replaceViewport = (value) =>
+      active.ports.actions.send(HostAction.ReplaceViewport({ viewport: value }))
     active.ports.changes.subscribe((change) =>
       observeChange(Schema.decodeUnknownSync(FlowChangeSchema)(change))
     )
@@ -530,6 +704,9 @@ export const mount = async (
       for (const event of items) {
         const names = new Map<string, string>(
           Object.entries({
+            onSelectionContextMenu: 'paneContext',
+            onNodeContextMenu: 'nodeContext',
+            onEdgeContextMenu: 'edgeContext',
             onNodeDragStart: 'nodeStart',
             onNodeDrag: 'nodeMove',
             onNodeDragStop: 'nodeStop',
@@ -623,6 +800,7 @@ export const read = async () => {
   return {
     rawEvents,
     viewportEvents: [...viewportEvents],
+    viewportProposals: [...viewportProposals],
     events: [...events],
     changes: [...changes],
     captureEvents: [...captureEvents],
@@ -989,4 +1167,50 @@ export const invalidNodeConstructors = async (
   }
 
   return rejected
+}
+
+export const invalidPan = async (
+  host: 'vanilla' | 'vue' | 'foldkit',
+  value: PanInput
+) => {
+  const options: Options = {}
+  Reflect.set(options, 'pan', value)
+
+  try {
+    await mount(host, options)
+
+    return errors.length > 0
+  } catch {
+    return true
+  }
+}
+
+export const invalidPanHost = (value: PanInput) => {
+  const root = document.querySelector<HTMLElement>('#app')
+
+  if (root === null) {
+    throw new Error('Missing root')
+  }
+
+  const options = {
+    documentMode: 'uncontrolled',
+    runEffect: Effect.runSync,
+    viewport: {
+      mode: 'uncontrolled',
+      initial: { x: 0, y: 0, zoom: 1 },
+      limits: { minZoom: 0.5, maxZoom: 2 },
+    },
+  } satisfies Parameters<typeof createFlowHost>[2]
+
+  Reflect.set(options, 'panOnDrag', value)
+
+  return [createFlowHost, acquireFlowHost].map((constructor) => {
+    try {
+      constructor(root, fixture, options)
+
+      return false
+    } catch {
+      return true
+    }
+  })
 }
