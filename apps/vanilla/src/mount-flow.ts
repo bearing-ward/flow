@@ -1100,7 +1100,7 @@ const isPanButtonEnabled = (
   button: number
 ): boolean =>
   option !== false &&
-  (Array.isArray(option) ? option.includes(button) : button === 0)
+  (Array.isArray(option) ? option.includes(button) : button <= 1)
 
 const isSelectionActivationEnabled = (
   options: FlowHostOptions,
@@ -3892,6 +3892,32 @@ export const createFlowHost = (
       overrides: ReadonlyMap<NodeId, XYPosition> = renderedNodePositions
     ) => createFlowGraph(target, measurements, overrides)
 
+    let selectionBoundsActive = false
+    const selectionBox = globalThis.document.createElement('div')
+
+    selectionBox.className = 'flow-selection-box'
+    selectionBox.hidden = true
+
+    const renderSelectionBounds = (graph = graphFor()): void => {
+      const ids = new Set(
+        graph.document.nodes.filter((node) => node.selected).map(({ id }) => id)
+      )
+
+      const bounds = selectionBoundsActive ? graphBounds(graph, ids) : undefined
+
+      selectionBox.hidden =
+        bounds === undefined || interactionSlots.activeSelectionRect !== null
+
+      if (bounds !== undefined) {
+        Object.assign(selectionBox.style, {
+          left: `${bounds.x}px`,
+          top: `${bounds.y}px`,
+          width: `${bounds.width}px`,
+          height: `${bounds.height}px`,
+        })
+      }
+    }
+
     let acceptedInstanceGraph:
       | {
           readonly document: FlowDocument
@@ -3978,6 +4004,7 @@ export const createFlowHost = (
       graphFor().nodes.get(nodeId)?.absolutePosition ?? { x: 0, y: 0 }
 
     const updateToolbarAnchors = (pass = captureProjection()): void => {
+      renderSelectionBounds(pass.graph)
       const target = pass.inputs.document
       const anchors = flowToolbarAnchors(pass.graph, pass.inputs.viewport)
       const visibleNodes = new Set<string>(entries.keys())
@@ -9184,6 +9211,16 @@ export const createFlowHost = (
               dragSession?.kind === 'node-drag' &&
               dragSession.phase === 'active'
 
+            const stationaryClick =
+              clickStart?.kind === 'node' &&
+              Math.max(
+                clickStart.maxDistance,
+                Math.hypot(
+                  event.clientX - clickStart.x,
+                  event.clientY - clickStart.y
+                )
+              ) <= (options.nodeClickDistance ?? 0)
+
             dragPointer = pointerInCanvas(event)
             cancelNodeDragFrame()
 
@@ -9257,7 +9294,10 @@ export const createFlowHost = (
 
             const current = findNode(node.id)
 
-            if (current !== undefined && !wasActivated) {
+            if (current !== undefined && (!wasActivated || stationaryClick)) {
+              selectionBoundsActive = false
+              renderSelectionBounds()
+
               if (current.focusable !== false) {
                 element.focus()
               }
@@ -9278,7 +9318,9 @@ export const createFlowHost = (
                 })
               }
 
-              return
+              if (!wasActivated) {
+                return
+              }
             }
 
             if (!wasActivated) {
@@ -9665,7 +9707,9 @@ export const createFlowHost = (
         outcome.kind === 'finished' &&
         outcome.semanticEvent === change.kind
       ) {
+        selectionBoundsActive = change.nodeIds.length > 0
         operations.publishChange(change)
+        renderSelectionBounds()
       }
 
       if (panned) {
@@ -9787,14 +9831,14 @@ export const createFlowHost = (
       }
 
       if (
-        event.button !== 0 ||
         hasCanvasPointerGesture() ||
-        isCanvasGraphTarget(target)
+        (event.button === 0 && isCanvasGraphTarget(target))
       ) {
         return
       }
 
       if (
+        event.button === 0 &&
         interactivity.elementsSelectable &&
         (options.selectionKeyCode === undefined
           ? isSelectionActivationEnabled(options, event)
@@ -9813,6 +9857,8 @@ export const createFlowHost = (
         }
 
         interactionSlots.activeSelectionRect = selection
+        selectionBoundsActive = false
+        renderSelectionBounds()
         selectionOverlay = globalThis.document.createElement('div')
         selectionOverlay.className = 'flow-selection-rect'
         selectionOverlay.dataset.testid = 'flow-selection-rect'
@@ -11314,6 +11360,9 @@ export const createFlowHost = (
         return
       }
 
+      selectionBoundsActive = false
+      renderSelectionBounds()
+
       const { target } = event
 
       if (target instanceof Element) {
@@ -12604,6 +12653,7 @@ export const createFlowHost = (
       ...a11yDescriptions.elements,
       canvasUIHandle.current.element
     )
+    viewport.append(selectionBox)
     updateCanvasMinimap()
 
     try {
