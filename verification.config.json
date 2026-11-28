@@ -1,10 +1,10 @@
 {
   "defaultProfile": "focused",
-  "activeWork": "Plan099 accepted with prior current-feature and final targeted closure evidence; broad reconciliation remains deferred by user",
+  "activeWork": "Plan100 interaction policy batch: nodesConnectable, selectNodesOnDrag, panOnDrag arrays; current-feature checks only; broad reconciliation deferred by user",
   "checks": [],
   "browserTests": {
-    "vanilla": ["node-threshold.e2e.ts", "connection-threshold.e2e.ts"],
-    "vue": ["node-threshold.e2e.ts", "connection-threshold.e2e.ts"],
-    "foldkit": ["node-threshold.e2e.ts", "connection-threshold.e2e.ts"]
+    "vanilla": ["interaction-policy.e2e.ts"],
+    "vue": ["interaction-policy.e2e.ts"],
+    "foldkit": ["interaction-policy.e2e.ts"]
   }
 }
